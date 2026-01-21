@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<title>FPS Dungeon</title>
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<style>
+body { margin:0; background:black; overflow:hidden; touch-action:none; -webkit-tap-highlight-color: transparent; }
+canvas { display:block; }
+#ui { position:fixed; top:10px; right:10px; color:white; font-family:monospace; background:rgba(0,0,0,0.7); padding:10px 15px; border-radius:10px; font-size:14px; z-index:100; border:1px solid rgba(255,255,255,0.2);}
+#movePad{position:fixed;bottom:20px;left:20px;width:150px;height:150px;background:rgba(0,0,0,0.5);border-radius:50%;border:2px solid rgba(255,255,255,0.3);z-index:100;}
+#moveStick{position:absolute;width:60px;height:60px;background:rgba(255,255,255,0.8);border-radius:50%;top:45px;left:45px;transition: transform 0.05s;}
+#rotatePad{position:fixed;bottom:20px;right:20px;width:150px;height:150px;background:rgba(0,0,0,0.5);border-radius:50%;border:2px solid rgba(255,255,255,0.3);z-index:100;}
+#rotateStick{position:absolute;width:60px;height:60px;background:rgba(100,150,255,0.8);border-radius:50%;top:45px;left:45px;transition: transform 0.05s;}
+#actionBtn{position:fixed;bottom:180px;right:20px;width:80px;height:80px;background:rgba(255,50,50,0.6);border-radius:50%;border:3px solid rgba(255,100,100,0.8);color:white;font-size:16px;display:flex;align-items:center;justify-content:center;z-index:100;font-weight:bold;}
+</style>
+</head>
+<body>
+<canvas id="game"></canvas>
+<div id="ui">Земля: 0 / 50</div>
+<div id="movePad"><div id="moveStick"></div></div>
+<div id="rotatePad"><div id="rotateStick"></div></div>
+<div id="actionBtn">УДАР</div>
+
+<script>
+const canvas=document.getElementById("game");
+const ctx=canvas.getContext("2d");
+canvas.width=innerWidth; canvas.height=innerHeight;
+const ui=document.getElementById("ui");
+
+// ─── ТЕКСТУРЫ ───
+function makeTex(color){ const c=document.createElement("canvas"); c.width=c.height=64; const x=c.getContext("2d"); x.fillStyle=color; x.fillRect(0,0,64,64); return c; }
+const texWall=makeTex("#7a3e2a"), texDirt=makeTex("#5a3a1a"), texCam=makeTex("#2222aa"), texExit=makeTex("#ff0000");
+
+// ─── КАРТА ───
+let map=[
+[1,1,1,1,1,1,1,1,1,1],
+[1,0,0,0,0,0,0,0,0,1],
+[1,0,1,1,1,1,1,1,0,1],
+[1,0,1,0,0,0,0,1,0,1],
+[1,0,1,0,1,1,0,1,0,1],
+[1,0,1,0,0,0,0,1,0,1],
+[1,0,1,1,1,1,1,1,0,1],
+[1,0,0,0,0,0,0,0,0,1],
+[1,1,1,1,1,1,1,1,1,1]
+];
+
+let secretOpened=false, player={x:2,y:2,angle:0,speed:0.1}, fov=Math.PI/3, axeAnim=0, dirtCount=0, camsLeft=4;
+let moveX=0,moveY=0,rotateX=0;
+let playerSkin={topColor:"#00ff00",bottomColor:"#0000ff"}; // начальная одежда
+let inLocker=false;
+
+// ─── Джойстики движения
+const movePad=document.getElementById("movePad"), moveStick=document.getElementById("moveStick");
+let moveTouchId=null, movePadRect=movePad.getBoundingClientRect();
+function updateMoveStick(t){ const cX=movePadRect.left+movePadRect.width/2, cY=movePadRect.top+movePadRect.height/2; let dx=t.clientX-cX,dy=t.clientY-cY; const max=movePadRect.width/2-moveStick.offsetWidth/2; const dist=Math.sqrt(dx*dx+dy*dy); if(dist>max){ dx=dx/dist*max; dy=dy/dist*max; } moveStick.style.transform=`translate(${dx}px,${dy}px)`; moveX=dx/max; moveY=-dy/max; }
+function resetMoveStick(){ moveStick.style.transform="translate(0px,0px)"; moveX=0; moveY=0; }
+movePad.addEventListener("touchstart",e=>{ e.preventDefault(); if(moveTouchId===null){ moveTouchId=e.changedTouches[0].identifier; updateMoveStick(e.changedTouches[0]); }});
+movePad.addEventListener("touchmove",e=>{ for(let t of e.changedTouches) if(t.identifier===moveTouchId) updateMoveStick(t); });
+movePad.addEventListener("touchend",e=>{ for(let t of e.changedTouches) if(t.identifier===moveTouchId){ resetMoveStick(); moveTouchId=null; }});
+
+// ─── Джойстик поворота
+const rotatePad=document.getElementById("rotatePad"), rotateStick=document.getElementById("rotateStick");
+let rotateTouchId=null, rotatePadRect=rotatePad.getBoundingClientRect();
+function updateRotateStick(t){ const cX=rotatePadRect.left+rotatePadRect.width/2; let dx=t.clientX-cX; const max=rotatePadRect.width/2-rotateStick.offsetWidth/2; dx=Math.max(-max,Math.min(max,dx)); rotateStick.style.transform=`translate(${dx}px,0px)`; rotateX=dx/max; }
+function resetRotateStick(){ rotateStick.style.transform="translate(0px,0px)"; rotateX=0; }
+rotatePad.addEventListener("touchstart",e=>{ e.preventDefault(); if(rotateTouchId===null){ rotateTouchId=e.changedTouches[0].identifier; updateRotateStick(e.changedTouches[0]); }});
+rotatePad.addEventListener("touchmove",e=>{ for(let t of e.changedTouches) if(t.identifier===rotateTouchId) updateRotateStick(t); });
+rotatePad.addEventListener("touchend",e=>{ for(let t of e.changedTouches) if(t.identifier===rotateTouchId){ resetRotateStick(); rotateTouchId=null; }});
+
+// ─── ТОПОР
+document.getElementById("actionBtn").addEventListener("touchstart",e=>{ e.preventDefault(); hitAxe(); });
+function hitAxe(){
+  axeAnim=10;
+  const tx=Math.floor(player.x+Math.cos(player.angle)), ty=Math.floor(player.y+Math.sin(player.angle));
+  const v=map[ty]?.[tx];
+  if(v===1){ map[ty][tx]=2; }
+  else if(v===2){ map[ty][tx]=0; dirtCount++; ui.innerText=`Земля: ${dirtCount} / 50`; if(dirtCount===50) openSecret(); }
+  else if(v===3){ map[ty][tx]=0; camsLeft--; if(camsLeft===0) openExit(); }
+}
+
+// ─── СЕКРЕТНАЯ КОМНАТА
+function openSecret(){
+  if(secretOpened) return;
+  secretOpened=true;
+  map.push([1,1,1,1,1,1,1,1,1,1]);
+  map.push([1,3,0,0,0,0,0,3,0,1]);
+  map.push([1,0,0,0,0,0,0,0,0,1]);
+  map.push([1,3,0,0,0,0,0,3,0,1]);
+  map.push([1,1,1,1,1,4,1,1,1,1]);
+  // телепорт игрока внутрь
+  player.x=5;
+  player.y=map.length-3;
+}
+
+// ─── ВЫХОД
+function openExit(){ for(let y=0;y<map.length;y++) for(let x=0;x<map[y].length;x++) if(map[y][x]===4) map[y][x]=5; }
+
+// ─── Переодевалка
+function enterLockerRoom(){
+  if(inLocker) return;
+  inLocker=true;
+  alert("Вы вошли в переодевалку! Одеваем форму полицейского.");
+  playerSkin.topColor="#ffffff"; // белая кофта
+  playerSkin.bottomColor="#000000"; // черные штаны
+}
+
+// ─── ОБНОВЛЕНИЕ ИГРОКА
+function updatePlayer(){
+  player.angle += rotateX*0.05;
+  const dx=(Math.cos(player.angle)*moveY+Math.cos(player.angle-Math.PI/2)*moveX)*player.speed;
+  const dy=(Math.sin(player.angle)*moveY+Math.sin(player.angle-Math.PI/2)*moveX)*player.speed;
+  if(map[Math.floor(player.y)]?.[Math.floor(player.x+dx)]===0 || map[Math.floor(player.y)]?.[Math.floor(player.x+dx)]===5) player.x+=dx;
+  if(map[Math.floor(player.y+dy)]?.[Math.floor(player.x)]===0 || map[Math.floor(player.y+dy)]?.[Math.floor(player.x)]===5) player.y+=dy;
+  
+  // проверка выхода
+  const block=map[Math.floor(player.y)]?.[Math.floor(player.x)];
+  if(block===5) enterLockerRoom();
+}
+
+// ─── РЕНДЕР
+function render(){
+  ctx.clearRect(0,0,canvas.width,canvas.height);
+  for(let i=0;i<canvas.width;i++){
+    let a=player.angle-fov/2+fov*i/canvas.width,d=0,hit=false,tex=null;
+    while(!hit&&d<20){ d+=0.02; let rx=player.x+Math.cos(a)*d, ry=player.y+Math.sin(a)*d; let v=map[Math.floor(ry)]?.[Math.floor(rx)]; if(v){hit=true; tex=v===1?texWall:v===2?texDirt:v===3?texCam:texExit;} }
+    if(hit){ let h=canvas.height/(d*1.5); ctx.drawImage(tex,0,0,1,64,i,canvas.height/2-h/2,1,h); }
+  }
+
+  // топор
+  ctx.save();
+  ctx.translate(canvas.width*0.7,canvas.height*0.8);
+  ctx.rotate(-0.5+axeAnim*0.05);
+  ctx.fillStyle="#633"; ctx.fillRect(-5,0,10,80);
+  ctx.fillStyle="#aaa"; ctx.fillRect(-25,-20,50,20);
+  ctx.restore();
+  if(axeAnim>0) axeAnim--;
+}
+
+function gameLoop(){ updatePlayer(); render(); requestAnimationFrame(gameLoop); }
+window.addEventListener("load",()=>{ gameLoop(); });
+window.addEventListener("resize",()=>{ canvas.width=innerWidth; canvas.height=innerHeight; movePadRect=movePad.getBoundingClientRect(); rotatePadRect=rotatePad.getBoundingClientRect(); });
+</script>
+</body>
+</html>
